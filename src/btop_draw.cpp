@@ -1208,7 +1208,7 @@ namespace Gpu {
 		if (gpu.unified_memory) {
 			const string total = floating_humanizer(gpu.mem_total) + " unified";
 			out += Mv::to(b_y + rows_used, b_x) + Theme::c("div_line") + Symbols::div_left + Symbols::h_line
-				+ Symbols::title_left + Fx::b + Theme::c("title") + "memory" + Fx::ub + Theme::c("div_line") + Symbols::title_right
+				+ Symbols::title_left + Fx::b + Theme::c("title") + "Memory" + Fx::ub + Theme::c("div_line") + Symbols::title_right
 				+ Symbols::h_line * max(0, b_width - 14 - static_cast<int>(total.size()))
 				+ Symbols::title_left + Theme::c("title") + total + Theme::c("div_line") + Symbols::title_right
 				+ Symbols::h_line + Symbols::div_right;

@@ -442,30 +442,30 @@ namespace Gpu {
 		} // namespace GpuSmc
 
 		//? macOS 27 leaves the pmgr "Energy Model" counters at zero except for the GPU.
-		//? AppleCLPC still has aggregate ANE/DRAM energy counters, but they are not listed by
+		//? AppleCLPC still has aggregate CPU/ANE/DRAM energy counters, but they are not listed by
 		//? IOReportCopyAllChannels, so the channel descriptors are built by hand.
 		//? Report IDs ported from macmon (https://github.com/vladkens/macmon, MIT, (c) 2024 vladkens).
 		namespace Clpc {
-			struct keys_t { const char* bundle; uint32_t ane, ram; };
-			constexpr uint32_t idx_ane = 24, idx_ram = 26;
+			struct keys_t { const char* bundle; uint32_t cpu, ane, ram; };
+			constexpr uint32_t idx_cpu = 16, idx_ane = 24, idx_ram = 26;
 			constexpr keys_t table[] = {
-				{"com.apple.driver.AppleT6000CLPCv3", 0x9aaa17f8, 0xd6ca0cfb},
-				{"com.apple.driver.AppleT6002CLPC",   0x14d5a574, 0x76704b08},
-				{"com.apple.driver.AppleT6020CLPC",   0x7415fb0f, 0x26244bb6},
-				{"com.apple.driver.AppleT6022CLPC",   0x3c097307, 0xe8f2ddf9},
-				{"com.apple.driver.AppleT6030CLPC",   0xb8990c38, 0x23809c0f},
-				{"com.apple.driver.AppleT6031CLPC",   0x313a3be1, 0x65ff699d},
-				{"com.apple.driver.AppleT6032CLPC",   0x63dc8e25, 0x63dcaae5},
-				{"com.apple.driver.AppleT6041CLPC",   0x7849fb5c, 0xfe932624},
-				{"com.apple.driver.AppleT6050CLPC",   0x8c0f1c59, 0xf3c81737},
-				{"com.apple.driver.AppleT6050dCLPC",  0x188bd883, 0xa33196f9},
-				{"com.apple.driver.AppleT8103CLPCv3", 0x0667fb81, 0xc0c20839},
-				{"com.apple.driver.AppleT8112CLPC",   0xea089c36, 0x8b6e0faa},
-				{"com.apple.driver.AppleT8122CLPC",   0x960afe2f, 0x0b9641d3},
-				{"com.apple.driver.AppleT8132CLPC",   0x1ff4a9ec, 0x9a44d225},
-				{"com.apple.driver.AppleT8140CLPC",   0x569d941b, 0x035f5005},
-				{"com.apple.driver.AppleT8142CLPC",   0xbc5efdf0, 0xe13633aa},
-				{"com.apple.driver.AppleT8152CLPC",   0x9380c6bb, 0xe17c13bf},
+				{"com.apple.driver.AppleT6000CLPCv3", 0x47479059, 0x9aaa17f8, 0xd6ca0cfb},
+				{"com.apple.driver.AppleT6002CLPC",   0xb501816b, 0x14d5a574, 0x76704b08},
+				{"com.apple.driver.AppleT6020CLPC",   0xe301cd75, 0x7415fb0f, 0x26244bb6},
+				{"com.apple.driver.AppleT6022CLPC",   0x76f5fd21, 0x3c097307, 0xe8f2ddf9},
+				{"com.apple.driver.AppleT6030CLPC",   0xbe03a01a, 0xb8990c38, 0x23809c0f},
+				{"com.apple.driver.AppleT6031CLPC",   0xd81e0084, 0x313a3be1, 0x65ff699d},
+				{"com.apple.driver.AppleT6032CLPC",   0xf4a21308, 0x63dc8e25, 0x63dcaae5},
+				{"com.apple.driver.AppleT6041CLPC",   0x263cf1f0, 0x7849fb5c, 0xfe932624},
+				{"com.apple.driver.AppleT6050CLPC",   0xd3ab60bb, 0x8c0f1c59, 0xf3c81737},
+				{"com.apple.driver.AppleT6050dCLPC",  0x18b3010e, 0x188bd883, 0xa33196f9},
+				{"com.apple.driver.AppleT8103CLPCv3", 0x2cdd31f2, 0x0667fb81, 0xc0c20839},
+				{"com.apple.driver.AppleT8112CLPC",   0xb5435137, 0xea089c36, 0x8b6e0faa},
+				{"com.apple.driver.AppleT8122CLPC",   0x54b51c99, 0x960afe2f, 0x0b9641d3},
+				{"com.apple.driver.AppleT8132CLPC",   0x4a854d94, 0x1ff4a9ec, 0x9a44d225},
+				{"com.apple.driver.AppleT8140CLPC",   0x9bf54436, 0x569d941b, 0x035f5005},
+				{"com.apple.driver.AppleT8142CLPC",   0x43708744, 0xbc5efdf0, 0xe13633aa},
+				{"com.apple.driver.AppleT8152CLPC",   0x485d4bfc, 0x9380c6bb, 0xe17c13bf},
 			};
 
 			IOReportSubscriptionRef sub = nullptr;
@@ -500,12 +500,12 @@ namespace Gpu {
 				return CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, ch.get());
 			}
 
-			static void init() {
+			//? Append the CPU channel, or the ANE and DRAM channels, of the running chip. Adds nothing if not macOS 27 or unknown chip.
+			static void find_channels(CFMutableArrayRef chans, bool cpu) {
 				char ver[32] = {};
 				size_t vsz = sizeof(ver);
 				if (sysctlbyname("kern.osproductversion", ver, &vsz, nullptr, 0) != 0 or string(ver).rfind("27", 0) != 0) return;
 
-				CFRef<CFMutableArrayRef> chans(CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks));
 				io_iterator_t iter_raw;
 				if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleCLPC"), &iter_raw) != kIOReturnSuccess) return;
 				IORef iter(iter_raw);
@@ -521,12 +521,22 @@ namespace Gpu {
 					string bundle = cfstring_to_string((CFStringRef)b_raw);
 					for (const auto& t : table) {
 						if (bundle != t.bundle) continue;
+						if (cpu) {
+							CFRef<CFDictionaryRef> ch(make_channel(driver, (uint64_t)idx_cpu << 32 | t.cpu, "CPU Energy"));
+							CFArrayAppendValue(chans, ch.get());
+							continue;
+						}
 						CFRef<CFDictionaryRef> ane(make_channel(driver, (uint64_t)idx_ane << 32 | t.ane, "ANE"));
 						CFRef<CFDictionaryRef> ram(make_channel(driver, (uint64_t)idx_ram << 32 | t.ram, "DRAM"));
 						CFArrayAppendValue(chans, ane.get());
 						CFArrayAppendValue(chans, ram.get());
 					}
 				}
+			}
+
+			static void init() {
+				CFRef<CFMutableArrayRef> chans(CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks));
+				find_channels(chans, false);
 				if (CFArrayGetCount(chans) == 0) return;
 
 				CFRef<CFMutableDictionaryRef> req(CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
@@ -576,6 +586,86 @@ namespace Gpu {
 				if (sub) { CFRelease((CFTypeRef)sub); sub = nullptr; }
 			}
 		} // namespace Clpc
+
+		//? CPU power for the cpu box: CLPC counter on macOS 27, "CPU Energy" from the Energy Model otherwise.
+		//? Has its own subscription so it works when the GPU panel is hidden.
+		namespace CpuPower {
+			IOReportSubscriptionRef sub = nullptr;
+			CFMutableDictionaryRef sub_chan = nullptr;
+			CFDictionaryRef prev = nullptr;
+			uint64_t prev_time = 0;
+			float watts = 0;
+
+			//? Sum of all CPU energy channels in joules
+			static double joules(CFDictionaryRef sample) {
+				auto arr = (CFArrayRef)CFDictionaryGetValue(sample, CFSTR("IOReportChannels"));
+				if (not arr) return 0;
+				double sum = 0;
+				for (CFIndex i = 0; i < CFArrayGetCount(arr); i++) {
+					auto item = (CFDictionaryRef)CFArrayGetValueAtIndex(arr, i);
+					double energy = static_cast<double>(IOReportSimpleGetIntegerValue(item, 0));
+					string unit = cfstring_to_string(IOReportChannelGetUnitLabel(item));
+					if (unit.find("nJ") != string::npos) energy /= 1e9;
+					else if (unit.find("uJ") != string::npos or unit.find("\xc2\xb5J") != string::npos) energy /= 1e6;
+					else if (unit.find("mJ") != string::npos) energy /= 1e3;
+					sum += energy;
+				}
+				return sum;
+			}
+
+			static void shutdown() {
+				if (prev) { CFRelease(prev); prev = nullptr; }
+				if (sub_chan) { CFRelease(sub_chan); sub_chan = nullptr; }
+				if (sub) { CFRelease((CFTypeRef)sub); sub = nullptr; }
+			}
+
+			//? Returns true if a working CPU energy counter was found
+			static bool init() {
+				if (sub) return true;
+				CFRef<CFMutableArrayRef> chans(CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks));
+				Clpc::find_channels(chans, true);
+				if (CFArrayGetCount(chans) == 0) {
+					CFRef<CFDictionaryRef> all(IOReportCopyChannelsInGroup(CFSTR("Energy Model"), nullptr, 0, 0, 0));
+					auto arr = all.get() ? (CFArrayRef)CFDictionaryGetValue(all, CFSTR("IOReportChannels")) : nullptr;
+					for (CFIndex i = 0; arr and i < CFArrayGetCount(arr); i++) {
+						auto item = (CFDictionaryRef)CFArrayGetValueAtIndex(arr, i);
+						//? "CPU Energy", or "DIE_n_CPU Energy" on Ultra chips
+						if (cfstring_to_string(IOReportChannelGetChannelName(item)).ends_with("CPU Energy"))
+							CFArrayAppendValue(chans, item);
+					}
+				}
+				if (CFArrayGetCount(chans) == 0) return false;
+
+				CFRef<CFMutableDictionaryRef> req(CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+					&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
+				CFDictionarySetValue(req, CFSTR("IOReportChannels"), chans.get());
+				sub = IOReportCreateSubscription(nullptr, req, &sub_chan, 0, nullptr);
+				if (sub and sub_chan) prev = IOReportCreateSamples(sub, sub_chan, nullptr);
+				prev_time = get_mach_time_ms();
+				//? The counter is cumulative since boot, so zero means it is not maintained on this system
+				if (not prev or joules(prev) <= 0) {
+					shutdown();
+					Logger::info("Apple Silicon: CPU power counters unavailable");
+					return false;
+				}
+				return true;
+			}
+
+			//? Average watts since the previous call
+			static float sample() {
+				if (not sub) return 0;
+				uint64_t now = get_mach_time_ms();
+				if (now - prev_time < 100) return watts; //? too short for a reliable reading
+				CFDictionaryRef cur = IOReportCreateSamples(sub, sub_chan, nullptr);
+				if (not cur) return watts;
+				CFRef<CFDictionaryRef> delta(IOReportCreateSamplesDelta(prev, cur, nullptr));
+				CFRelease(prev);
+				prev = cur;
+				if (delta.get()) watts = static_cast<float>(max(0.0, joules(delta)) * 1000.0 / static_cast<double>(now - prev_time));
+				prev_time = now;
+				return watts;
+			}
+		} // namespace CpuPower
 
 		//? DRAM bandwidth from the memory controller: PMP / "DCS BW" / "AMCC RD+WR" is a residency
 		//? histogram with buckets "  16GB/s" .. "512GB/s" (bucket 0 = idle) on M4 Pro/Max class chips.
@@ -1228,6 +1318,7 @@ namespace Shared {
 
 		//? Init for namespace Gpu
 	#ifdef GPU_SUPPORT
+		Cpu::supports_watts = Gpu::AppleSilicon::CpuPower::init();
 		auto shown_gpus = Config::getS("shown_gpus");
 		if (shown_gpus.contains("apple")) {
 			Gpu::AppleSilicon::init();
@@ -1623,6 +1714,11 @@ namespace Cpu {
 
 		if (Config::getB("check_temp") and got_sensors)
 			update_sensors();
+
+	#ifdef GPU_SUPPORT
+		if (Config::getB("show_cpu_watts") and supports_watts)
+			cpu.usage_watts = Gpu::AppleSilicon::CpuPower::sample();
+	#endif
 
 		if (Config::getB("show_battery") and has_battery)
 			current_bat = get_battery();

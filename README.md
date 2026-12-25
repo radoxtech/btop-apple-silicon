@@ -22,12 +22,14 @@
 | `GPU` | Share of time the GPU is active, with temperature |
 | `PWR` | GPU power |
 | `DEV` / `REND` / `TILE` | Device, renderer and tiler utilization |
-| `ANE` / `DRAM` | Neural Engine and memory power |
+| `ANE` / `DRAM` | Power of the Neural Engine (the AI cores) and of the memory |
 | `DVFS` | Share of active time in each GPU frequency state, and the most used frequency |
 | `USED` | GPU memory actually in use, and its share of the Mac's unified memory |
 | `BW` | Memory bandwidth, and its share of the chip's peak, where the chip reports it |
 
 The panel is always shown at startup; press `5` to toggle it.
+
+This fork also shows CPU power in watts in the CPU box, next to the temperature.
 
 Developed on an M4 Max; other chips are untested. The readings come from private, undocumented macOS interfaces, so some may be missing or stop working on other chips or macOS versions. The `ANE` and `DRAM` bars are scaled to approximate peak values.
 
