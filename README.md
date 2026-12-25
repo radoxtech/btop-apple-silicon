@@ -4,15 +4,6 @@
 
 ![btop on an M4 Max](Img/normal.png)
 
-* [GPU panel](#gpu-panel)
-* [Build and install](#build-and-install)
-* [Screenshots](#screenshots)
-* [Features](#features)
-* [Terminal and fonts](#terminal-and-fonts)
-* [Themes](#themes)
-* [Configuration](#configuration)
-* [License and credits](#license-and-credits)
-
 ## GPU panel
 
 ![GPU panel](Img/gpu.png)
