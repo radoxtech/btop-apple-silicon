@@ -9,9 +9,10 @@ This project is not affiliated with or endorsed by the btop++ authors.
 
 Modified files (based on btop++ commit d6bc536):
   src/btop.cpp, src/btop_config.cpp, src/btop_draw.cpp,
-  src/btop_shared.hpp, src/osx/btop_collect.cpp, README.md
+  src/btop_shared.hpp, src/osx/btop_collect.cpp, README.md,
+  screenshots in Img/ (alt.png and tty.png removed)
 Added files:
-  NOTICE, LICENSES/, build-macos.sh, tools/sensors-dump.c
+  NOTICE, LICENSES/, build-macos.sh, tools/sensors-dump.c, Img/gpu.png
 
 Third-party code in src/osx/btop_collect.cpp, used under the MIT License:
   - macmon (https://github.com/vladkens/macmon), Copyright (c) 2024 vladkens:
