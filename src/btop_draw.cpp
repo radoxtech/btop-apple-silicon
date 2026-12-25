@@ -1049,6 +1049,7 @@ namespace Gpu {
 	vector<Draw::Meter> pwr_meter_vec = {};
 	vector<Draw::Meter> enc_meter_vec = {};
 	vector<vector<Draw::Meter>> extra_meter_vec = {};
+	vector<Draw::Meter> mem_used_meter_vec = {}, mem_bw_meter_vec = {};
 	vector<string> box = {};
 
     string draw(const gpu_info& gpu, unsigned long index, bool force_redraw, bool data_same) {
@@ -1068,6 +1069,8 @@ namespace Gpu {
 		auto& pwr_meter = pwr_meter_vec[index];
 		auto& enc_meter = enc_meter_vec[index];
 		auto& extra_meters = extra_meter_vec[index];
+		auto& mem_used_meter = mem_used_meter_vec[index];
+		auto& mem_bw_meter = mem_bw_meter_vec[index];
 
 		if (force_redraw) redraw[index] = true;
         bool show_temps = gpu.supported_functions.temp_info and (Config::getB("check_temp"));
@@ -1113,6 +1116,10 @@ namespace Gpu {
 			extra_meters.clear();
 			for (const auto& row : gpu.extra_meters)
 				extra_meters.emplace_back(b_width - 13, row.gradient);
+			if (gpu.unified_memory) {
+				mem_used_meter = Draw::Meter{b_width - 22, "used"};
+				mem_bw_meter = Draw::Meter{b_width - 22, "free"};
+			}
 		}
 
 
@@ -1197,7 +1204,28 @@ namespace Gpu {
 			rows_used++;
 		}
 
-		if (gpu.supported_functions.mem_total or gpu.supported_functions.mem_used) {
+		//? Unified memory: full width header with total size, then used and bandwidth meters aligned with the rows above
+		if (gpu.unified_memory) {
+			const string total = floating_humanizer(gpu.mem_total) + " unified";
+			out += Mv::to(b_y + rows_used, b_x) + Theme::c("div_line") + Symbols::div_left + Symbols::h_line
+				+ Symbols::title_left + Fx::b + Theme::c("title") + "memory" + Fx::ub + Theme::c("div_line") + Symbols::title_right
+				+ Symbols::h_line * max(0, b_width - 14 - static_cast<int>(total.size()))
+				+ Symbols::title_left + Theme::c("title") + total + Theme::c("div_line") + Symbols::title_right
+				+ Symbols::h_line + Symbols::div_right;
+			rows_used++;
+
+			auto mem_row = [&](const string& label, Draw::Meter& meter, const string& value, long long percent) {
+				out += Mv::to(b_y + rows_used, b_x + 1) + Theme::c("main_fg") + Fx::b + ljust(label, 5) + meter(max(0ll, percent))
+					+ Theme::c("main_fg") + rjust(value, 10) + (percent < 0 ? string(5, ' ') : rjust(to_string(percent), 4) + '%');
+				rows_used++;
+			};
+			mem_row("USED", mem_used_meter, floating_humanizer(gpu.mem_used), safeVal(gpu.gpu_percent, "gpu-vram-totals"s).back());
+			if (gpu.mem_bw_gbps >= 0)
+				mem_row("BW", mem_bw_meter, fmt::format("{:.0f} GB/s", gpu.mem_bw_gbps), gpu.mem_utilization_percent.back());
+			else
+				mem_row("BW", mem_bw_meter, "n/a", -1);
+		}
+		else if (gpu.supported_functions.mem_total or gpu.supported_functions.mem_used) {
 			out += Mv::to(b_y + rows_used, b_x);
 			if (gpu.supported_functions.mem_total and gpu.supported_functions.mem_used) {
 				string used_memory_string = floating_humanizer(gpu.mem_used);
@@ -1216,14 +1244,9 @@ namespace Gpu {
 
 				//? Memory utilization
 				if (gpu.supported_functions.mem_utilization)
-				{
-					string util_label = gpu.mem_bw_gbps >= 0
-						? fmt::format("Bandwidth {:.0f}GB/s:", gpu.mem_bw_gbps)
-						: "Utilization:"s;
-					out += Mv::l(b_width/2+6) + Mv::d(1) + Theme::c("div_line") + Symbols::div_left+Symbols::h_line + Theme::c("title") + util_label + Theme::c("div_line") + Symbols::h_line*max(0, b_width/2 - 2 - static_cast<int>(util_label.size())) + Symbols::div_right
+					out += Mv::l(b_width/2+6) + Mv::d(1) + Theme::c("div_line") + Symbols::div_left+Symbols::h_line + Theme::c("title") + "Utilization:" + Theme::c("div_line") + Symbols::h_line*(b_width/2-14) + Symbols::div_right
 						+  Mv::l(b_width/2)   + Mv::d(1) + mem_util_graph(gpu.mem_utilization_percent, (data_same or redraw[index]))
 						+  Mv::l(b_width/2-1) + Mv::u(1) + rjust(to_string(gpu.mem_utilization_percent.back()), 3) + '%';
-				}
 
 				//? Memory clock speed
 				if (gpu.supported_functions.mem_clock) {
@@ -2437,6 +2460,8 @@ namespace Draw {
 			pwr_meter_vec.resize(shown);
 			enc_meter_vec.resize(shown);
 			extra_meter_vec.resize(shown);
+			mem_used_meter_vec.resize(shown);
+			mem_bw_meter_vec.resize(shown);
 			redraw.resize(shown);
 			total_height = 0;
 			for (auto i = 0; i < shown; ++i) {

@@ -193,7 +193,9 @@ namespace Gpu {
 		//? Optional DVFS residency histogram: percent of active time per performance state
 		vector<long long> pstate_residency = {};
 		vector<unsigned int> pstate_freqs = {}; // MHz, same order as pstate_residency
-		//? Optional memory bandwidth (GB/s); when >= 0 the vram "Utilization" graph shows bandwidth % of mem_bw_max
+		//? Unified memory (Apple Silicon): draw a compact "memory" section with meters instead of the vram graphs
+		bool unified_memory = false;
+		//? Optional memory bandwidth (GB/s), -1 when unavailable
 		double mem_bw_gbps = -1;
 		double mem_bw_max = 0;
 

@@ -24,8 +24,8 @@
 | `DEV` / `REND` / `TILE` | Device, renderer and tiler utilization |
 | `ANE` / `DRAM` | Neural Engine and memory power |
 | `DVFS` | Share of active time in each GPU frequency state, and the most used frequency |
-| `vram` | GPU memory actually in use, out of the Mac's unified memory |
-| `Bandwidth` | Memory bandwidth in GB/s, where the chip reports it |
+| `USED` | GPU memory actually in use, and its share of the Mac's unified memory |
+| `BW` | Memory bandwidth, and its share of the chip's peak, where the chip reports it |
 
 The panel is always shown at startup; press `5` to toggle it.
 

@@ -853,6 +853,8 @@ namespace Gpu {
 					gpus_slice[0].pstate_residency.assign(gpu_freqs.size(), 0);
 				}
 
+				gpus_slice[0].unified_memory = true;
+
 				//? Supported functions
 				gpus_slice[0].supported_functions = {
 					.gpu_utilization = true,
@@ -1245,7 +1247,7 @@ namespace Shared {
 					+ gpus[i].supported_functions.pwr_usage
 					+ (gpus[i].supported_functions.encoder_utilization or gpus[i].supported_functions.decoder_utilization)
 					+ (gpus[i].supported_functions.mem_total or gpus[i].supported_functions.mem_used)
-						* (1 + 2*(gpus[i].supported_functions.mem_total and gpus[i].supported_functions.mem_used) + 2*gpus[i].supported_functions.mem_utilization)
+						* (gpus[i].unified_memory ? 3 : 1 + 2*(gpus[i].supported_functions.mem_total and gpus[i].supported_functions.mem_used) + 2*gpus[i].supported_functions.mem_utilization)
 					+ static_cast<int>(gpus[i].extra_meters.size())
 					+ (gpus[i].pstate_freqs.empty() ? 0 : 1);
 		}
