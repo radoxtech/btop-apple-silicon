@@ -1,0 +1,26 @@
+btop-apple-silicon
+Modifications Copyright 2026 Radoslaw Kubiak
+
+This is an unofficial, modified version of btop++
+(https://github.com/aristocratos/btop), Copyright 2021 Aristocratos
+(jakob@qvantnet.com), licensed under the Apache License, Version 2.0.
+See LICENSE. The modifications are released under the same license.
+This project is not affiliated with or endorsed by the btop++ authors.
+
+Modified files (based on btop++ commit d6bc536):
+  src/btop.cpp, src/btop_config.cpp, src/btop_draw.cpp,
+  src/btop_shared.hpp, src/osx/btop_collect.cpp, README.md
+Added files:
+  NOTICE, LICENSES/, build-macos.sh, tools/sensors-dump.c
+
+Third-party code in src/osx/btop_collect.cpp, used under the MIT License:
+  - macmon (https://github.com/vladkens/macmon), Copyright (c) 2024 vladkens:
+    AppleCLPC energy counter report IDs (namespace Clpc).
+    License: LICENSES/MIT-macmon.txt
+  - mactop (https://github.com/metaspartan/mactop),
+    Copyright (c) 2024-2026 Carsen Klock:
+    memory bandwidth approach (namespace MemBw).
+    License: LICENSES/MIT-mactop.txt
+
+Apple, Apple Silicon, MacBook and macOS are trademarks of Apple Inc.
+This project is not affiliated with or endorsed by Apple Inc.

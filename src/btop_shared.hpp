@@ -12,6 +12,9 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 
+Modified in 2026 by Radoslaw Kubiak (btop-apple-silicon): detailed Apple Silicon GPU panel.
+See NOTICE for details and third-party attributions.
+
 indent = tab
 tab-size = 4
 */
@@ -148,6 +151,14 @@ namespace Gpu {
 				 decoder_utilization = true;
 	};
 
+	//* Extra per-GPU meter row (used for detailed Apple Silicon stats)
+	struct gpu_extra_meter {
+		string label;          // short row label, max 4 chars
+		string gradient = "cpu";
+		long long percent = 0; // 0-100, drives the meter
+		string info;           // right-aligned text, e.g. "1.23W" or "42%"
+	};
+
 	//* Per-device container for GPU info
 	struct gpu_info {
 		std::unordered_map<string, deque<long long>> gpu_percent = {
@@ -176,6 +187,15 @@ namespace Gpu {
 		long long decoder_utilization = 0;
 
 		gpu_info_supported supported_functions;
+
+		//? Optional detail rows, row count must be fixed after init
+		vector<gpu_extra_meter> extra_meters = {};
+		//? Optional DVFS residency histogram: percent of active time per performance state
+		vector<long long> pstate_residency = {};
+		vector<unsigned int> pstate_freqs = {}; // MHz, same order as pstate_residency
+		//? Optional memory bandwidth (GB/s); when >= 0 the vram "Utilization" graph shows bandwidth % of mem_bw_max
+		double mem_bw_gbps = -1;
+		double mem_bw_max = 0;
 
 		// vector<proc_info> graphics_processes = {}; // TODO
 		// vector<proc_info> compute_processes = {};

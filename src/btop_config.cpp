@@ -12,6 +12,9 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 
+Modified in 2026 by Radoslaw Kubiak (btop-apple-silicon): detailed Apple Silicon GPU panel.
+See NOTICE for details and third-party attributions.
+
 indent = tab
 tab-size = 4
 */
@@ -275,7 +278,11 @@ namespace Config {
 
 	std::unordered_map<std::string_view, string> strings = {
 		{"color_theme", "Default"},
+	#if defined(__APPLE__) and defined(GPU_SUPPORT)
+		{"shown_boxes", "cpu mem net proc gpu0"},
+	#else
 		{"shown_boxes", "cpu mem net proc"},
+	#endif
 		{"graph_symbol", "braille"},
 		{"disable_presets", "Off"},
 		{"presets", "cpu:1:default,proc:0:default cpu:0:default,mem:0:default,net:0:default cpu:0:block,net:0:tty"},

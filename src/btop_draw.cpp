@@ -12,6 +12,9 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 
+Modified in 2026 by Radoslaw Kubiak (btop-apple-silicon): detailed Apple Silicon GPU panel.
+See NOTICE for details and third-party attributions.
+
 indent = tab
 tab-size = 4
 */
@@ -1045,6 +1048,7 @@ namespace Gpu {
 	vector<Draw::Meter> gpu_meter_vec = {};
 	vector<Draw::Meter> pwr_meter_vec = {};
 	vector<Draw::Meter> enc_meter_vec = {};
+	vector<vector<Draw::Meter>> extra_meter_vec = {};
 	vector<string> box = {};
 
     string draw(const gpu_info& gpu, unsigned long index, bool force_redraw, bool data_same) {
@@ -1063,6 +1067,7 @@ namespace Gpu {
 		auto& gpu_meter = gpu_meter_vec[index];
 		auto& pwr_meter = pwr_meter_vec[index];
 		auto& enc_meter = enc_meter_vec[index];
+		auto& extra_meters = extra_meter_vec[index];
 
 		if (force_redraw) redraw[index] = true;
         bool show_temps = gpu.supported_functions.temp_info and (Config::getB("check_temp"));
@@ -1105,6 +1110,9 @@ namespace Gpu {
 				mem_used_graph = Draw::Graph{b_width/2 - 2, 2 + 2*(gpu.supported_functions.mem_utilization), "used", safeVal(gpu.gpu_percent, "gpu-vram-totals"s), graph_symbol};
 			if (gpu.supported_functions.encoder_utilization)
 				enc_meter = Draw::Meter{b_width/2 - 10, "cpu"};
+			extra_meters.clear();
+			for (const auto& row : gpu.extra_meters)
+				extra_meters.emplace_back(b_width - 13, row.gradient);
 		}
 
 
@@ -1146,6 +1154,39 @@ namespace Gpu {
 			rows_used++;
 		}
 
+		//? Detail meter rows (Apple Silicon: DEV/REND/TILE utilization, ANE/DRAM power)
+		for (size_t r = 0; r < gpu.extra_meters.size() and r < extra_meters.size(); r++) {
+			const auto& row = gpu.extra_meters[r];
+			out += Mv::to(b_y + rows_used, b_x + 1) + Theme::c("main_fg") + Fx::b + ljust(row.label, 5) + extra_meters[r](row.percent)
+				+ Theme::g(row.gradient).at(clamp(row.percent, 0ll, 100ll)) + rjust(row.info, 6) + Theme::c("main_fg") + Fx::ub;
+			rows_used++;
+		}
+
+		//? DVFS histogram: one bar per GPU performance state, height = share of active time
+		if (not gpu.pstate_freqs.empty()) {
+			static const array<string, 9> bars = {"▁", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"};
+			const auto& hist = gpu.pstate_residency;
+			size_t top = 0;
+			for (size_t i = 1; i < hist.size(); i++) if (hist[i] > hist[top]) top = i;
+			string top_str = (not hist.empty() and hist[top] > 0 and top < gpu.pstate_freqs.size())
+				? to_string(gpu.pstate_freqs[top]) + "MHz" : "idle";
+			int avail = max(0, b_width - 2 - 5 - 8);
+			int n = static_cast<int>(hist.size());
+			int step = (2 * n <= avail) ? 2 : 1;
+			string bar_str;
+			int used = 0;
+			for (int i = 0; i < n and used + 1 <= avail; i++) {
+				long long v = clamp(hist[i], 0ll, 100ll);
+				int lvl = static_cast<int>(round(v * 8.0 / 100.0));
+				bar_str += (v == 0 ? Theme::c("meter_bg") : Theme::g("cpu").at(clamp(40 + v * 60 / 100, 0ll, 100ll))) + bars[lvl];
+				used++;
+				if (step == 2 and used < avail) { bar_str += ' '; used++; }
+			}
+			out += Mv::to(b_y + rows_used, b_x + 1) + Theme::c("main_fg") + Fx::b + "DVFS " + Fx::ub + bar_str + string(max(0, avail - used), ' ')
+				+ Theme::c("main_fg") + rjust(top_str, 8);
+			rows_used++;
+		}
+
 		//? Encode and Decode meters
 		bool drawnEncDec = gpu.supported_functions.encoder_utilization and gpu.supported_functions.decoder_utilization;
 		if (drawnEncDec) {
@@ -1175,9 +1216,14 @@ namespace Gpu {
 
 				//? Memory utilization
 				if (gpu.supported_functions.mem_utilization)
-					out += Mv::l(b_width/2+6) + Mv::d(1) + Theme::c("div_line") + Symbols::div_left+Symbols::h_line + Theme::c("title") + "Utilization:" + Theme::c("div_line") + Symbols::h_line*(b_width/2-14) + Symbols::div_right
+				{
+					string util_label = gpu.mem_bw_gbps >= 0
+						? fmt::format("Bandwidth {:.0f}GB/s:", gpu.mem_bw_gbps)
+						: "Utilization:"s;
+					out += Mv::l(b_width/2+6) + Mv::d(1) + Theme::c("div_line") + Symbols::div_left+Symbols::h_line + Theme::c("title") + util_label + Theme::c("div_line") + Symbols::h_line*max(0, b_width/2 - 2 - static_cast<int>(util_label.size())) + Symbols::div_right
 						+  Mv::l(b_width/2)   + Mv::d(1) + mem_util_graph(gpu.mem_utilization_percent, (data_same or redraw[index]))
 						+  Mv::l(b_width/2-1) + Mv::u(1) + rjust(to_string(gpu.mem_utilization_percent.back()), 3) + '%';
+				}
 
 				//? Memory clock speed
 				if (gpu.supported_functions.mem_clock) {
@@ -2390,6 +2436,7 @@ namespace Draw {
 			gpu_meter_vec.resize(shown);
 			pwr_meter_vec.resize(shown);
 			enc_meter_vec.resize(shown);
+			extra_meter_vec.resize(shown);
 			redraw.resize(shown);
 			total_height = 0;
 			for (auto i = 0; i < shown; ++i) {

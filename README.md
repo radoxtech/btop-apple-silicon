@@ -1,3 +1,38 @@
+# btop-apple-silicon
+
+**An unofficial fork of [btop++](https://github.com/aristocratos/btop) for MacBooks and other Macs with Apple Silicon, with a detailed GPU panel.** No `sudo` needed.
+
+What this fork adds to the GPU panel:
+
+* Device, renderer and tiler utilization (`DEV` / `REND` / `TILE`)
+* Neural Engine and DRAM power (`ANE` / `DRAM`)
+* DVFS histogram: share of active time in each GPU frequency state
+* Memory bandwidth in GB/s, where the chip reports it
+* GPU memory actually in use, instead of total system memory use
+* GPU temperature from SMC sensors when IOHID has none
+* The GPU panel is always shown at startup
+
+Developed on an M4 Max; other chips are untested. The readings come from private, undocumented macOS interfaces, so some may be missing or stop working on other chips or macOS versions. The `ANE` and `DRAM` bars are scaled to approximate peak values.
+
+### Build
+
+Requires [Homebrew](https://brew.sh). The script installs `llvm`, `make` and `coreutils` if they are missing.
+
+```bash
+git clone https://github.com/radoxtech/btop-apple-silicon.git
+cd btop-apple-silicon
+./build-macos.sh
+./bin/btop
+```
+
+### License and credits
+
+[Apache License 2.0](LICENSE), same as btop++ by [Aristocratos](https://github.com/aristocratos). Parts of the collector are ported from [macmon](https://github.com/vladkens/macmon) and [mactop](https://github.com/metaspartan/mactop) (both MIT). See [NOTICE](NOTICE) and [LICENSES](LICENSES). Not affiliated with the btop++ authors or Apple.
+
+Please report problems with this fork here, not to the btop++ project. The original btop++ README follows; its packages and donation links belong to the original project.
+
+---
+
 # ![btop++](Img/logo.png)
 
 <a href="https://repology.org/project/btop/versions">

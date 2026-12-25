@@ -12,6 +12,9 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 
+Modified in 2026 by Radoslaw Kubiak (btop-apple-silicon): detailed Apple Silicon GPU panel.
+See NOTICE for details and third-party attributions.
+
 indent = tab
 tab-size = 4
 */
@@ -1034,6 +1037,15 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 		Global::exit_error_msg = fmt::format("Exception in Shared::init() -> {}", e.what());
 		clean_quit(1);
 	}
+
+#if defined(__APPLE__) and defined(GPU_SUPPORT)
+	//? Apple Silicon: always start with the detailed GPU panel visible
+	if (not Gpu::gpu_names.empty()) {
+		auto boxes = Config::getS("shown_boxes");
+		if (boxes.find("gpu") == string::npos)
+			Config::set("shown_boxes", boxes + " gpu0");
+	}
+#endif
 
 	if (not Config::set_boxes(Config::getS("shown_boxes"))) {
 		Config::set_boxes("cpu mem net proc");

@@ -12,6 +12,9 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 
+Modified in 2026 by Radoslaw Kubiak (btop-apple-silicon): detailed Apple Silicon GPU panel.
+See NOTICE for details and third-party attributions.
+
 indent = tab
 tab-size = 4
 */
@@ -55,6 +58,7 @@ tab-size = 4
 #endif
 
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <future>
 #include <mutex>
@@ -280,6 +284,399 @@ namespace Gpu {
 			}
 		}
 
+		//? Per-block GPU utilization and GPU memory from the IOAccelerator registry entry (no sudo needed)
+		struct accel_stats {
+			bool ok = false;
+			bool has_device = false, has_renderer = false, has_tiler = false, has_mem = false;
+			long long device = 0, renderer = 0, tiler = 0;
+			long long mem_in_use = 0;
+		};
+
+		static bool cf_dict_get_ll(CFDictionaryRef dict, CFStringRef key, long long& out) {
+			auto num = (CFNumberRef)CFDictionaryGetValue(dict, key);
+			if (not num or CFGetTypeID(num) != CFNumberGetTypeID()) return false;
+			int64_t v = 0;
+			if (not CFNumberGetValue(num, kCFNumberSInt64Type, &v)) return false;
+			out = static_cast<long long>(v);
+			return true;
+		}
+
+		static accel_stats get_accel_stats() {
+			accel_stats st;
+			io_iterator_t iter_raw;
+			if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iter_raw) != kIOReturnSuccess)
+				return st;
+			IORef iter(iter_raw);
+			io_object_t entry_raw;
+			while ((entry_raw = IOIteratorNext(iter)) != 0) {
+				IORef entry(entry_raw);
+				CFTypeRef perf_raw = IORegistryEntryCreateCFProperty(entry, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, 0);
+				if (not perf_raw) continue;
+				CFRef<CFTypeRef> perf(perf_raw);
+				if (CFGetTypeID(perf_raw) != CFDictionaryGetTypeID()) continue;
+				auto dict = (CFDictionaryRef)perf_raw;
+				st.has_device = cf_dict_get_ll(dict, CFSTR("Device Utilization %"), st.device);
+				st.has_renderer = cf_dict_get_ll(dict, CFSTR("Renderer Utilization %"), st.renderer);
+				st.has_tiler = cf_dict_get_ll(dict, CFSTR("Tiler Utilization %"), st.tiler);
+				st.has_mem = cf_dict_get_ll(dict, CFSTR("In use system memory"), st.mem_in_use);
+				st.ok = st.has_device or st.has_renderer or st.has_tiler or st.has_mem;
+				if (st.ok) break;
+			}
+			return st;
+		}
+
+		//? Indexes into gpu_info::extra_meters, -1 when the row is not shown
+		int row_dev = -1, row_rnd = -1, row_til = -1, row_ane = -1, row_dram = -1;
+		bool gpu_mem_from_accel = false;
+		constexpr long long ane_max_mw = 8000;  //? rough Apple Neural Engine peak
+		constexpr long long dram_max_mw = 10000; //? rough DRAM peak for scaling the meter
+
+		//? GPU temperature fallback via SMC "Tg*" float keys (M3/M4 expose no GPU sensors over IOHID)
+		namespace GpuSmc {
+			struct vers_t { char major, minor, build, reserved; UInt16 release; };
+			struct plimit_t { UInt16 version, length; UInt32 cpuPLimit, gpuPLimit, memPLimit; };
+			struct keyinfo_t { UInt32 dataSize, dataType; char dataAttributes; };
+			struct data_t {
+				UInt32 key; vers_t vers; plimit_t pLimitData; keyinfo_t keyInfo;
+				char result, status, data8; UInt32 data32; unsigned char bytes[32];
+			};
+
+			io_connect_t conn = 0;
+			bool tried = false;
+			vector<UInt32> keys;
+
+			static UInt32 str2key(const char* k) {
+				return (UInt32)k[0] << 24 | (UInt32)k[1] << 16 | (UInt32)k[2] << 8 | (UInt32)k[3];
+			}
+
+			static bool call(data_t& in, data_t& out) {
+				size_t osz = sizeof(out);
+				return IOConnectCallStructMethod(conn, 2, &in, sizeof(in), &out, &osz) == KERN_SUCCESS;
+			}
+
+			static bool smc_read(UInt32 key, keyinfo_t& info, unsigned char* bytes) {
+				data_t in{}, out{};
+				in.key = key; in.data8 = 9; //? READ_KEYINFO
+				if (not call(in, out) or out.result) return false;
+				info = out.keyInfo;
+				in = {}; out = {};
+				in.key = key; in.keyInfo.dataSize = info.dataSize; in.data8 = 5; //? READ_BYTES
+				if (not call(in, out) or out.result) return false;
+				memcpy(bytes, out.bytes, 32);
+				return true;
+			}
+
+			//? Open AppleSMC and collect all "Tg*" keys of type "flt "
+			static void init() {
+				tried = true;
+				io_iterator_t iter_raw;
+				if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleSMC"), &iter_raw) != kIOReturnSuccess) return;
+				IORef iter(iter_raw);
+				io_object_t dev_raw;
+				keyinfo_t ki; unsigned char b[32];
+				while ((dev_raw = IOIteratorNext(iter)) != 0) {
+					IORef dev(dev_raw);
+					if (IOServiceOpen(dev, mach_task_self(), 0, &conn) != KERN_SUCCESS) continue;
+					if (smc_read(str2key("#KEY"), ki, b)) break;
+					IOServiceClose(conn);
+					conn = 0;
+				}
+				if (not conn) return;
+
+				UInt32 total = (UInt32)b[0] << 24 | (UInt32)b[1] << 16 | (UInt32)b[2] << 8 | b[3];
+				const UInt32 flt_type = str2key("flt ");
+				for (UInt32 i = 0; i < total; i++) {
+					data_t in{}, out{};
+					in.data8 = 8; in.data32 = i; //? READ_INDEX
+					if (not call(in, out)) continue;
+					if ((out.key >> 24) != 'T' or ((out.key >> 16) & 0xff) != 'g') continue;
+					if (smc_read(out.key, ki, b) and ki.dataType == flt_type and ki.dataSize == 4)
+						keys.push_back(out.key);
+				}
+				if (not keys.empty())
+					Logger::info("Apple Silicon GPU: using {} SMC Tg* temperature sensors", keys.size());
+			}
+
+			//? Read a 4-byte float SMC key, -1 on failure
+			static double read_flt(const char* k) {
+				if (not tried) init();
+				if (not conn) return -1;
+				keyinfo_t ki; unsigned char b[32];
+				if (not smc_read(str2key(k), ki, b) or ki.dataType != str2key("flt ") or ki.dataSize != 4) return -1;
+				float f; memcpy(&f, b, 4);
+				return f;
+			}
+
+			//? DRAM power: sum of per-die "PZD1".."PZD9" keys in W, -1 if none
+			static double dram_watts() {
+				double sum = 0; bool any = false;
+				char k[5] = "PZD1";
+				for (char d = '1'; d <= '9'; d++) {
+					k[3] = d;
+					double w = read_flt(k);
+					if (w < 0) break;
+					sum += w; any = true;
+				}
+				return any ? sum : -1;
+			}
+
+			//? Average of all valid Tg* sensors, -1 if unavailable
+			static long long get_temp() {
+				if (not tried) init();
+				if (not conn or keys.empty()) return -1;
+				double sum = 0; int n = 0;
+				keyinfo_t ki; unsigned char b[32];
+				for (auto key : keys) {
+					if (not smc_read(key, ki, b)) continue;
+					float f; memcpy(&f, b, 4);
+					if (f > 0 and f < 150) { sum += f; n++; }
+				}
+				return n > 0 ? static_cast<long long>(round(sum / n)) : -1;
+			}
+
+			static void shutdown() {
+				if (conn) { IOServiceClose(conn); conn = 0; }
+				keys.clear();
+				tried = false;
+			}
+		} // namespace GpuSmc
+
+		//? macOS 27 leaves the pmgr "Energy Model" counters at zero except for the GPU.
+		//? AppleCLPC still has aggregate ANE/DRAM energy counters, but they are not listed by
+		//? IOReportCopyAllChannels, so the channel descriptors are built by hand.
+		//? Report IDs ported from macmon (https://github.com/vladkens/macmon, MIT, (c) 2024 vladkens).
+		namespace Clpc {
+			struct keys_t { const char* bundle; uint32_t ane, ram; };
+			constexpr uint32_t idx_ane = 24, idx_ram = 26;
+			constexpr keys_t table[] = {
+				{"com.apple.driver.AppleT6000CLPCv3", 0x9aaa17f8, 0xd6ca0cfb},
+				{"com.apple.driver.AppleT6002CLPC",   0x14d5a574, 0x76704b08},
+				{"com.apple.driver.AppleT6020CLPC",   0x7415fb0f, 0x26244bb6},
+				{"com.apple.driver.AppleT6022CLPC",   0x3c097307, 0xe8f2ddf9},
+				{"com.apple.driver.AppleT6030CLPC",   0xb8990c38, 0x23809c0f},
+				{"com.apple.driver.AppleT6031CLPC",   0x313a3be1, 0x65ff699d},
+				{"com.apple.driver.AppleT6032CLPC",   0x63dc8e25, 0x63dcaae5},
+				{"com.apple.driver.AppleT6041CLPC",   0x7849fb5c, 0xfe932624},
+				{"com.apple.driver.AppleT6050CLPC",   0x8c0f1c59, 0xf3c81737},
+				{"com.apple.driver.AppleT6050dCLPC",  0x188bd883, 0xa33196f9},
+				{"com.apple.driver.AppleT8103CLPCv3", 0x0667fb81, 0xc0c20839},
+				{"com.apple.driver.AppleT8112CLPC",   0xea089c36, 0x8b6e0faa},
+				{"com.apple.driver.AppleT8122CLPC",   0x960afe2f, 0x0b9641d3},
+				{"com.apple.driver.AppleT8132CLPC",   0x1ff4a9ec, 0x9a44d225},
+				{"com.apple.driver.AppleT8140CLPC",   0x569d941b, 0x035f5005},
+				{"com.apple.driver.AppleT8142CLPC",   0xbc5efdf0, 0xe13633aa},
+				{"com.apple.driver.AppleT8152CLPC",   0x9380c6bb, 0xe17c13bf},
+			};
+
+			IOReportSubscriptionRef sub = nullptr;
+			CFMutableDictionaryRef sub_chan = nullptr;
+			CFDictionaryRef prev = nullptr;
+			uint64_t prev_time = 0;
+
+			static CFNumberRef num(int64_t v) { return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &v); }
+
+			static CFDictionaryRef make_channel(uint64_t driver, uint64_t id, const char* name) {
+				//? IOReportTypes.h: simple integer, power category, one element; unit nJ
+				CFRef<CFNumberRef> n_id(num(static_cast<int64_t>(id)));
+				CFRef<CFNumberRef> n_type(num(1ll | (2ll << 16) | (1ll << 32)));
+				CFRef<CFStringRef> n_name(CFStringCreateWithCString(kCFAllocatorDefault, name, kCFStringEncodingUTF8));
+				const void* legend_v[] = { n_id.get(), n_type.get(), n_name.get() };
+				CFRef<CFArrayRef> legend(CFArrayCreate(kCFAllocatorDefault, legend_v, 3, &kCFTypeArrayCallBacks));
+
+				CFRef<CFNumberRef> n_unit(num((3ll << 56) | (118ll << 32)));
+				const void* info_k[] = { CFSTR("IOReportChannelUnit") };
+				const void* info_v[] = { n_unit.get() };
+				CFRef<CFDictionaryRef> info(CFDictionaryCreate(kCFAllocatorDefault, info_k, info_v, 1,
+					&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
+
+				CFRef<CFNumberRef> n_driver(num(static_cast<int64_t>(driver)));
+				const void* k[] = { CFSTR("DriverID"), CFSTR("DriverName"), CFSTR("IOReportGroupName"),
+					CFSTR("IOReportSubGroupName"), CFSTR("IOReportChannelInfo"), CFSTR("LegendChannel") };
+				const void* v[] = { n_driver.get(), CFSTR("AppleCLPC"), CFSTR("CLPC"),
+					CFSTR("Energy Counters"), info.get(), legend.get() };
+				CFRef<CFDictionaryRef> ch(CFDictionaryCreate(kCFAllocatorDefault, k, v, 6,
+					&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
+				//? IOReport getters cache derived fields in the dictionary, so it must be mutable
+				return CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, ch.get());
+			}
+
+			static void init() {
+				char ver[32] = {};
+				size_t vsz = sizeof(ver);
+				if (sysctlbyname("kern.osproductversion", ver, &vsz, nullptr, 0) != 0 or string(ver).rfind("27", 0) != 0) return;
+
+				CFRef<CFMutableArrayRef> chans(CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks));
+				io_iterator_t iter_raw;
+				if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleCLPC"), &iter_raw) != kIOReturnSuccess) return;
+				IORef iter(iter_raw);
+				io_object_t entry_raw;
+				while ((entry_raw = IOIteratorNext(iter)) != 0) {
+					IORef entry(entry_raw);
+					uint64_t driver = 0;
+					if (IORegistryEntryGetRegistryEntryID(entry, &driver) != kIOReturnSuccess) continue;
+					CFTypeRef b_raw = IORegistryEntryCreateCFProperty(entry, CFSTR("CFBundleIdentifier"), kCFAllocatorDefault, 0);
+					if (not b_raw) continue;
+					CFRef<CFTypeRef> b(b_raw);
+					if (CFGetTypeID(b_raw) != CFStringGetTypeID()) continue;
+					string bundle = cfstring_to_string((CFStringRef)b_raw);
+					for (const auto& t : table) {
+						if (bundle != t.bundle) continue;
+						CFRef<CFDictionaryRef> ane(make_channel(driver, (uint64_t)idx_ane << 32 | t.ane, "ANE"));
+						CFRef<CFDictionaryRef> ram(make_channel(driver, (uint64_t)idx_ram << 32 | t.ram, "DRAM"));
+						CFArrayAppendValue(chans, ane.get());
+						CFArrayAppendValue(chans, ram.get());
+					}
+				}
+				if (CFArrayGetCount(chans) == 0) return;
+
+				CFRef<CFMutableDictionaryRef> req(CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
+					&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
+				CFDictionarySetValue(req, CFSTR("IOReportChannels"), chans.get());
+				CFMutableDictionaryRef subscribed = nullptr;
+				sub = IOReportCreateSubscription(nullptr, req, &subscribed, 0, nullptr);
+				if (not sub or not subscribed) {
+					if (sub) { CFRelease((CFTypeRef)sub); sub = nullptr; }
+					if (subscribed) CFRelease(subscribed);
+					Logger::info("Apple Silicon GPU: CLPC energy counters unavailable");
+					return;
+				}
+				sub_chan = subscribed;
+				prev = IOReportCreateSamples(sub, sub_chan, nullptr);
+				prev_time = get_mach_time_ms();
+				Logger::info("Apple Silicon GPU: using CLPC energy counters for ANE/DRAM");
+			}
+
+			//? Watts since last call; returns false when CLPC is not in use
+			static bool sample(double& ane_w, double& ram_w, bool& got_ane, bool& got_ram) {
+				if (not sub) return false;
+				CFDictionaryRef cur = IOReportCreateSamples(sub, sub_chan, nullptr);
+				if (not cur) return false;
+				uint64_t now = get_mach_time_ms();
+				double secs = static_cast<double>(max<uint64_t>(now - prev_time, 1)) / 1000.0;
+				CFRef<CFDictionaryRef> delta;
+				if (prev) { delta.reset(IOReportCreateSamplesDelta(prev, cur, nullptr)); CFRelease(prev); }
+				prev = cur; prev_time = now;
+				if (not delta.get()) return false;
+				auto arr = (CFArrayRef)CFDictionaryGetValue(delta, CFSTR("IOReportChannels"));
+				if (not arr) return false;
+				ane_w = ram_w = 0; got_ane = got_ram = false;
+				for (CFIndex i = 0; i < CFArrayGetCount(arr); i++) {
+					auto item = (CFDictionaryRef)CFArrayGetValueAtIndex(arr, i);
+					string name = cfstring_to_string(IOReportChannelGetChannelName(item));
+					double w = static_cast<double>(IOReportSimpleGetIntegerValue(item, 0)) / 1e9 / secs;
+					if (name == "ANE") { ane_w += w; got_ane = true; }
+					else if (name == "DRAM") { ram_w += w; got_ram = true; }
+				}
+				return got_ane or got_ram;
+			}
+
+			static void shutdown() {
+				if (prev) { CFRelease(prev); prev = nullptr; }
+				if (sub_chan) { CFRelease(sub_chan); sub_chan = nullptr; }
+				if (sub) { CFRelease((CFTypeRef)sub); sub = nullptr; }
+			}
+		} // namespace Clpc
+
+		//? DRAM bandwidth from the memory controller: PMP / "DCS BW" / "AMCC RD+WR" is a residency
+		//? histogram with buckets "  16GB/s" .. "512GB/s" (bucket 0 = idle) on M4 Pro/Max class chips.
+		//? Approach ported from mactop (https://github.com/metaspartan/mactop, MIT, (c) 2024-2026 Carsen Klock).
+		namespace MemBw {
+			IOReportSubscriptionRef sub = nullptr;
+			CFMutableDictionaryRef sub_chan = nullptr;
+			CFDictionaryRef prev = nullptr;
+			double max_gbps = 0;
+
+			//? Peak unified memory bandwidth by chip, GB/s (Apple spec sheets)
+			static double chip_peak_gbps() {
+				string chip = get_chip_name();
+				int ncpu = 0; size_t sz = sizeof(ncpu);
+				sysctlbyname("hw.physicalcpu", &ncpu, &sz, nullptr, 0);
+				auto has = [&](const char* s) { return chip.find(s) != string::npos; };
+				if (has("M1 Ultra") or has("M2 Ultra")) return 800;
+				if (has("M3 Ultra")) return 819;
+				if (has("M1 Max") or has("M2 Max")) return 400;
+				if (has("M3 Max")) return ncpu >= 16 ? 400 : 300;
+				if (has("M4 Max")) return ncpu >= 16 ? 546 : 410;
+				if (has("M1 Pro") or has("M2 Pro")) return 200;
+				if (has("M3 Pro")) return 150;
+				if (has("M4 Pro")) return 273;
+				if (has("M1")) return 68;
+				if (has("M2") or has("M3")) return 100;
+				if (has("M4")) return 120;
+				if (has("M5")) return 153;
+				return 0; //? unknown: fall back to the largest histogram bucket
+			}
+
+			static void init() {
+				CFRef<CFDictionaryRef> ch(IOReportCopyChannelsInGroup(CFSTR("PMP"), CFSTR("DCS BW"), 0, 0, 0));
+				if (not ch.get()) return;
+				CFRef<CFMutableDictionaryRef> req(CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, ch.get()));
+				CFMutableDictionaryRef subscribed = nullptr;
+				sub = IOReportCreateSubscription(nullptr, req, &subscribed, 0, nullptr);
+				if (not sub or not subscribed) {
+					if (sub) { CFRelease((CFTypeRef)sub); sub = nullptr; }
+					if (subscribed) CFRelease(subscribed);
+					return;
+				}
+				sub_chan = subscribed;
+				prev = IOReportCreateSamples(sub, sub_chan, nullptr);
+				max_gbps = chip_peak_gbps();
+			}
+
+			//? Average GB/s of a bucket histogram channel, -1 if not a histogram
+			static double hist_avg(CFDictionaryRef item, double& top_bucket) {
+				int32_t n = IOReportStateGetCount(item);
+				if (n <= 1) return -1;
+				int64_t total = 0;
+				double weighted = 0;
+				for (int32_t i = 0; i < n; i++) {
+					double gbps = i == 0 ? 0.0 : atof(cfstring_to_string(IOReportStateGetNameForIndex(item, i)).c_str());
+					if (i != 0 and gbps <= 0) continue;
+					top_bucket = max(top_bucket, gbps);
+					int64_t r = IOReportStateGetResidency(item, i);
+					if (r <= 0) continue;
+					weighted += gbps * static_cast<double>(r);
+					total += r;
+				}
+				return total > 0 ? weighted / static_cast<double>(total) : 0.0;
+			}
+
+			//? GB/s since the previous call, -1 when unavailable
+			static double sample() {
+				if (not sub) return -1;
+				CFDictionaryRef cur = IOReportCreateSamples(sub, sub_chan, nullptr);
+				if (not cur) return -1;
+				CFRef<CFDictionaryRef> delta;
+				if (prev) { delta.reset(IOReportCreateSamplesDelta(prev, cur, nullptr)); CFRelease(prev); }
+				prev = cur;
+				if (not delta.get()) return -1;
+				auto arr = (CFArrayRef)CFDictionaryGetValue(delta, CFSTR("IOReportChannels"));
+				if (not arr) return -1;
+				double combined = -1, rd = -1, wr = -1, top = 0;
+				for (CFIndex i = 0; i < CFArrayGetCount(arr); i++) {
+					auto item = (CFDictionaryRef)CFArrayGetValueAtIndex(arr, i);
+					string name = cfstring_to_string(IOReportChannelGetChannelName(item));
+					if (name == "AMCC RD+WR") combined = max(combined, hist_avg(item, top));
+					else if (name == "AMCC RD") rd = max(rd, hist_avg(item, top));
+					else if (name == "AMCC WR") wr = max(wr, hist_avg(item, top));
+				}
+				if (max_gbps <= 0) max_gbps = top;
+				if (combined >= 0) return combined;
+				if (rd >= 0 or wr >= 0) return max(rd, 0.0) + max(wr, 0.0);
+				return -1;
+			}
+
+			static void shutdown() {
+				if (prev) { CFRelease(prev); prev = nullptr; }
+				if (sub_chan) { CFRelease(sub_chan); sub_chan = nullptr; }
+				if (sub) { CFRelease((CFTypeRef)sub); sub = nullptr; }
+				max_gbps = 0;
+			}
+		} // namespace MemBw
+
+		//? 0 = not probed yet, 1 = IOHID, 2 = SMC, -1 = none found
+		int gpu_temp_source = 0;
+
 		bool init() {
 			if (initialized) return false;
 
@@ -318,6 +715,9 @@ namespace Gpu {
 				return false;
 			}
 
+			Clpc::init();
+			MemBw::init();
+
 			device_count = 1; //? Apple Silicon has one integrated GPU
 			gpus.resize(gpus.size() + device_count);
 			gpu_names.resize(gpu_names.size() + device_count);
@@ -339,6 +739,10 @@ namespace Gpu {
 			if (prev_sample) { CFRelease(prev_sample); prev_sample = nullptr; }
 			if (ior_chan) { CFRelease(ior_chan); ior_chan = nullptr; }
 			if (ior_sub) { CFRelease((CFTypeRef)ior_sub); ior_sub = nullptr; }
+			GpuSmc::shutdown();
+			Clpc::shutdown();
+			MemBw::shutdown();
+			gpu_temp_source = 0;
 			initialized = false;
 			return true;
 		}
@@ -401,6 +805,17 @@ namespace Gpu {
 			return -1;
 		}
 
+		static long long get_gpu_temp() {
+			if (gpu_temp_source == 0) {
+				if (get_gpu_temp_iohid() > 0) gpu_temp_source = 1;
+				else if (GpuSmc::get_temp() > 0) gpu_temp_source = 2;
+				else gpu_temp_source = -1;
+			}
+			if (gpu_temp_source == 1) return get_gpu_temp_iohid();
+			if (gpu_temp_source == 2) return GpuSmc::get_temp();
+			return -1;
+		}
+
 		template <bool is_init>
 		bool collect(gpu_info* gpus_slice) {
 			if (not initialized) return false;
@@ -422,6 +837,21 @@ namespace Gpu {
 				size_t size = sizeof(memsize);
 				if (sysctlbyname("hw.memsize", &memsize, &size, nullptr, 0) == 0)
 					gpus_slice[0].mem_total = memsize;
+
+				//? Detail rows: per-block utilization, ANE and DRAM power
+				{
+					auto st = get_accel_stats();
+					auto& rows = gpus_slice[0].extra_meters;
+					rows.clear();
+					if (st.has_device) { row_dev = static_cast<int>(rows.size()); rows.push_back({"DEV", "cpu"}); }
+					if (st.has_renderer) { row_rnd = static_cast<int>(rows.size()); rows.push_back({"REND", "cpu"}); }
+					if (st.has_tiler) { row_til = static_cast<int>(rows.size()); rows.push_back({"TILE", "cpu"}); }
+					row_ane = static_cast<int>(rows.size()); rows.push_back({"ANE", "cached"});
+					row_dram = static_cast<int>(rows.size()); rows.push_back({"DRAM", "cached"});
+					gpu_mem_from_accel = st.has_mem;
+					gpus_slice[0].pstate_freqs.assign(gpu_freqs.begin(), gpu_freqs.end());
+					gpus_slice[0].pstate_residency.assign(gpu_freqs.size(), 0);
+				}
 
 				//? Supported functions
 				gpus_slice[0].supported_functions = {
@@ -466,6 +896,10 @@ namespace Gpu {
 			bool got_gpu_util = false;
 			double gpu_power_watts = 0;
 			bool got_gpu_power = false;
+			double ane_power_watts = 0, dram_power_watts = 0;
+			bool got_ane_power = false, got_dram_power = false;
+			vector<int64_t> pstate_res;
+			int64_t pstate_active_total = 0;
 
 			long chan_count = CFArrayGetCount(channels);
 			for (long i = 0; i < chan_count; i++) {
@@ -495,14 +929,17 @@ namespace Gpu {
 					}
 
 					int freq_count = static_cast<int>(gpu_freqs.size());
+					pstate_res.assign(static_cast<size_t>(freq_count), 0);
 					for (int32_t s = offset; s < state_count; s++) {
 						int64_t res = IOReportStateGetResidency(item, s);
 						active_residency += res;
+						if (s - offset < freq_count) pstate_res[s - offset] = res;
 						int freq_idx = s - offset;
 						if (freq_idx < freq_count and active_residency > 0)
 							weighted_freq += static_cast<double>(res) * gpu_freqs[freq_idx];
 					}
 
+					pstate_active_total = active_residency;
 					if (total_residency > 0) {
 						double usage_ratio = static_cast<double>(active_residency) / static_cast<double>(total_residency);
 						gpu_utilization = clamp(static_cast<long long>(round(usage_ratio * 100.0)), 0ll, 100ll);
@@ -514,6 +951,18 @@ namespace Gpu {
 							gpus_slice[0].gpu_clock_speed = static_cast<unsigned int>(round(avg_freq));
 						}
 					}
+				}
+
+				//? ANE and DRAM power from Energy Model
+				if (group == "Energy Model" and (channel.rfind("ANE", 0) == 0 or channel.rfind("DRAM", 0) == 0)) {
+					string unit = cfstring_to_string(IOReportChannelGetUnitLabel(item));
+					double energy = static_cast<double>(IOReportSimpleGetIntegerValue(item, 0));
+					if (unit.find("nJ") != string::npos) energy /= 1e9;
+					else if (unit.find("uJ") != string::npos or unit.find("\xc2\xb5J") != string::npos) energy /= 1e6;
+					else if (unit.find("mJ") != string::npos) energy /= 1e3;
+					double watts = energy / (static_cast<double>(dt) / 1000.0);
+					if (channel.rfind("ANE", 0) == 0) { ane_power_watts += watts; got_ane_power = true; }
+					else { dram_power_watts += watts; got_dram_power = true; }
 				}
 
 				//? GPU power from Energy Model
@@ -536,9 +985,21 @@ namespace Gpu {
 			}
 
 			//? Store GPU utilization
-			if (got_gpu_util) {
+			if (got_gpu_util)
 				gpus_slice[0].gpu_percent.at("gpu-totals").push_back(gpu_utilization);
-				gpus_slice[0].mem_utilization_percent.push_back(gpu_utilization);
+
+			//? Memory "utilization" = DRAM bandwidth vs chip peak (upstream reused GPU utilization here)
+			{
+				double bw = MemBw::sample();
+				if (bw >= 0 and MemBw::max_gbps > 0) {
+					gpus_slice[0].mem_bw_gbps = bw;
+					gpus_slice[0].mem_bw_max = MemBw::max_gbps;
+					gpus_slice[0].mem_utilization_percent.push_back(
+						clamp(static_cast<long long>(round(bw * 100.0 / MemBw::max_gbps)), 0ll, 100ll));
+				} else if (got_gpu_util) {
+					gpus_slice[0].mem_bw_gbps = -1;
+					gpus_slice[0].mem_utilization_percent.push_back(gpu_utilization);
+				}
 			}
 
 			//? Store power usage (convert W to mW)
@@ -552,13 +1013,63 @@ namespace Gpu {
 
 			//? GPU temperature
 			if (gpus_slice[0].supported_functions.temp_info and Config::getB("check_temp")) {
-				long long temp = get_gpu_temp_iohid();
+				long long temp = get_gpu_temp();
 				if (temp > 0)
 					gpus_slice[0].temp.push_back(temp);
 			}
 
+			//? ANE/DRAM: prefer CLPC counters (macOS 27), then SMC PZD* for DRAM, else Energy Model
+			{
+				double c_ane = 0, c_ram = 0; bool c_got_ane = false, c_got_ram = false;
+				if (Clpc::sample(c_ane, c_ram, c_got_ane, c_got_ram)) {
+					if (c_got_ane) { ane_power_watts = c_ane; got_ane_power = true; }
+					if (c_got_ram) { dram_power_watts = c_ram; got_dram_power = true; }
+				}
+				if (not got_dram_power or dram_power_watts <= 0) {
+					double smc_ram = GpuSmc::dram_watts();
+					if (smc_ram > 0) { dram_power_watts = smc_ram; got_dram_power = true; }
+				}
+			}
+
+			//? Detail rows
+			{
+				auto& rows = gpus_slice[0].extra_meters;
+				auto pct_row = [&](int idx, long long pct) {
+					if (idx < 0 or idx >= (int)rows.size()) return;
+					rows[idx].percent = clamp(pct, 0ll, 100ll);
+					rows[idx].info = std::to_string(rows[idx].percent) + "%";
+				};
+				auto pwr_row = [&](int idx, bool got, double watts, long long max_mw) {
+					if (idx < 0 or idx >= (int)rows.size()) return;
+					if (not got) { rows[idx].percent = 0; rows[idx].info = "n/a"; return; }
+					auto mw = static_cast<long long>(round(watts * 1000.0));
+					rows[idx].percent = clamp(mw * 100 / max_mw, 0ll, 100ll);
+					rows[idx].info = fmt::format("{:.2f}W", watts);
+				};
+				auto st = get_accel_stats();
+				if (st.has_device) pct_row(row_dev, st.device);
+				if (st.has_renderer) pct_row(row_rnd, st.renderer);
+				if (st.has_tiler) pct_row(row_til, st.tiler);
+				pwr_row(row_ane, got_ane_power, ane_power_watts, ane_max_mw);
+				pwr_row(row_dram, got_dram_power, dram_power_watts, dram_max_mw);
+
+				//? DVFS histogram: share of active time spent in each performance state
+				auto& hist = gpus_slice[0].pstate_residency;
+				for (size_t i = 0; i < hist.size(); i++)
+					hist[i] = (pstate_active_total > 0 and i < pstate_res.size())
+						? clamp(static_cast<long long>(round(static_cast<double>(pstate_res[i]) * 100.0 / static_cast<double>(pstate_active_total))), 0ll, 100ll)
+						: 0;
+
+				//? Real GPU memory in use instead of total system memory, when available
+				if (gpu_mem_from_accel and st.has_mem) {
+					gpus_slice[0].mem_used = st.mem_in_use;
+					if (gpus_slice[0].mem_total > 0)
+						gpus_slice[0].gpu_percent.at("gpu-vram-totals").push_back(clamp(static_cast<long long>(round(static_cast<double>(st.mem_in_use) * 100.0 / static_cast<double>(gpus_slice[0].mem_total))), 0ll, 100ll));
+				}
+			}
+
 			//? Memory usage (unified memory — report system memory usage)
-			if (gpus_slice[0].supported_functions.mem_total) {
+			if (gpus_slice[0].supported_functions.mem_total and not gpu_mem_from_accel) {
 				vm_size_t page_size;
 				mach_port_t mach_port = mach_host_self();
 				vm_statistics64_data_t vm_stats;
@@ -734,7 +1245,9 @@ namespace Shared {
 					+ gpus[i].supported_functions.pwr_usage
 					+ (gpus[i].supported_functions.encoder_utilization or gpus[i].supported_functions.decoder_utilization)
 					+ (gpus[i].supported_functions.mem_total or gpus[i].supported_functions.mem_used)
-						* (1 + 2*(gpus[i].supported_functions.mem_total and gpus[i].supported_functions.mem_used) + 2*gpus[i].supported_functions.mem_utilization);
+						* (1 + 2*(gpus[i].supported_functions.mem_total and gpus[i].supported_functions.mem_used) + 2*gpus[i].supported_functions.mem_utilization)
+					+ static_cast<int>(gpus[i].extra_meters.size())
+					+ (gpus[i].pstate_freqs.empty() ? 0 : 1);
 		}
 	#endif
 
